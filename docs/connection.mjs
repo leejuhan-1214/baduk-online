@@ -155,5 +155,8 @@ export function createConnection({ onState, onStatus, onError }) {
   }
   window.addEventListener('offline',()=>{if(socket)socket.close();else if(httpActive)endHttp(generation);});
   window.addEventListener('online',()=>{if(wanted&&!socket&&!httpActive){clearTimeout(retryTimer);open();}});
-  return {connect,command,get ready(){return ready;},get busy(){return pending.size>0;},get status(){return status;},get hasAccount(){return Boolean(token);}};
+  return {connect,command,
+    pushKey:()=>request('/api/push/key','GET'),
+    setPush:(enabled,subscription)=>request('/api/push/subscription','POST',{enabled,subscription}),
+    get ready(){return ready;},get busy(){return pending.size>0;},get status(){return status;},get hasAccount(){return Boolean(token);}};
 }

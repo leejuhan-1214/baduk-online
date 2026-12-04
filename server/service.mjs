@@ -75,6 +75,7 @@ export function createService(snapshot = null) {
     }
     return {
       code: room.code, revision: room.revision, matchId: room.matchId,
+      deadReviewVersion: 2,
       size: room.game?.size ?? BOARD_SIZE, mode: room.mode, difficulty: room.difficulty,
       you: colorOf(room, id), players: { 1: player(1), 2: player(2) },
       game, rematch: [...room.rematch],

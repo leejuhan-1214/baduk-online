@@ -1,4 +1,5 @@
 import { createService } from './service.mjs';
+import { publicPushKey, changeSubscription, notifyMove } from './push.mjs';
 
 const CLOCK = '(SELECT COALESCE(MAX(revision), 0) FROM baduk_clock)';
 const GUARD = CLOCK + ' = ?';
@@ -268,6 +269,7 @@ function socketEndpoint(request, db, ctx, hub) {
           await flush();
         } else {
           const result = await transact(db, 'command', message, accountId);
+          ctx.waitUntil(notifyMove(db, message, result, accountId));
           transmit(result.reply);
           continueBots(db, result.pending, ctx);
         }
@@ -309,6 +311,15 @@ export async function handleRequest(request, env, ctx) {
       return json({ ok: true, service: 'baduk-online', websocket: typeof WebSocketPair === 'function', longPoll: true, durableHub: !!env.BADUK_HUB });
     }
     if (request.method === 'GET' && url.pathname === '/ws') return socketEndpoint(request, db, ctx, !!env.BADUK_HUB);
+    if (request.method === 'GET' && url.pathname === '/api/push/key') {
+      return json({ publicKey: await publicPushKey(db) });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/push/subscription') {
+      const header = request.headers.get('Authorization') ?? '';
+      const id = await findAccount(db, await tokenHash(header.startsWith('Bearer ') ? header.slice(7) : ''));
+      await changeSubscription(db, id, await body(request));
+      return json({ ok: true });
+    }
     if (request.method === 'POST' && url.pathname === '/api/hello') {
       const message = await body(request);
       if (message?.type !== 'hello') throw failure('invalid_hello', '먼저 접속 정보를 보내 주세요.');
@@ -324,6 +335,7 @@ export async function handleRequest(request, env, ctx) {
         const message = await body(request);
         commandId = message?.id;
         const result = await transact(db, 'command', message, id);
+        ctx.waitUntil(notifyMove(db, message, result, id));
         continueBots(db, result.pending, ctx);
         const own = result.updates.filter(update => update.accountId === id).map(update => ({ ...update.message, cursor: result.cursor }));
         return json({ reply: result.reply, events: own, cursor: result.cursor });

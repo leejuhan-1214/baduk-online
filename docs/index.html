@@ -7,7 +7,9 @@
   <title>수담기원 · 19줄 바둑</title>
   <meta name="description" content="19줄 바둑판에서 친구와 실시간 대국을 두거나 봇과 연습하세요.">
   <link rel="stylesheet" href="./style.css?v=deadreview1">
-  <script type="module" src="./app.mjs?v=deadreview1"></script>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <script type="module" src="./app.mjs?v=turn2"></script>
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -36,6 +38,7 @@
         <details class="more-tools" id="moreTools">
           <summary id="moreToggle" aria-label="더보기" title="더보기"><svg aria-hidden="true"><use href="#i-more"/></svg></summary>
           <div class="more-panel">
+            <button id="pushButton" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 16c2-2 2-4 2-7a5 5 0 0110 0c0 3 0 5 2 7H5zm5 3a2 2 0 004 0"/></svg><span id="pushText">착수 알림 켜기</span></button>
             <button id="soundButton" aria-label="착수 소리 끄기" aria-pressed="true"><svg><use href="#i-sound"/></svg><span id="soundText">착수 소리 끄기</span></button>
             <button id="historyNav"><svg><use href="#i-log"/></svg>대국 기록</button>
             <button id="guideNav"><svg><use href="#i-info"/></svg>이용 안내</button>

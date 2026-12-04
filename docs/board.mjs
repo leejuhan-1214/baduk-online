@@ -4,7 +4,7 @@ export const coordinate = (size, x, y) => columns[x] + (size - y);
 export function createBoard(canvas, select, canSelect) {
   const context = canvas.getContext('2d');
   const backdrop = document.createElement('canvas');
-  let game, territory, hover, focus, geometry, imageKey = '', focusVisible = false;
+  let game, territory, extraHints, hover, focus, geometry, imageKey = '', focusVisible = false;
 
   function background(size, width, scale) {
     const key = [size, width, scale].join('/');
@@ -86,6 +86,9 @@ export function createBoard(canvas, select, canSelect) {
         if(suggested && !suggested.has(index)){
           context.beginPath();context.arc(px,py,radius*.58,0,Math.PI*2);context.stroke();
         }
+      } else if(color && reviewing && extraHints?.has(index)){
+        context.save();context.strokeStyle=color===1?'#88e3ff':'#006183';context.lineWidth=Math.max(1.7,radius*.18);
+        context.beginPath();context.arc(px,py,radius*.57,0,Math.PI*2);context.stroke();context.restore();
       } else if(color && suggested?.has(index)){
         context.save();context.lineWidth=Math.max(1.35,radius*.12);
         context.strokeStyle=color===1?'#f7d98d':'#865d20';context.setLineDash([Math.max(1.2,radius*.22),Math.max(1.3,radius*.2)]);
@@ -123,7 +126,7 @@ export function createBoard(canvas, select, canSelect) {
     } else if(event.key==='Enter'||event.key===' ') {event.preventDefault();if(focus)select(focus.x,focus.y);}
   });
   new ResizeObserver(draw).observe(canvas);
-  return (nextGame, nextTerritory) => {
+  return (nextGame, nextTerritory, hints) => {
     if(game?.size!==nextGame.size){
       hover=null;
       focus=null;
@@ -131,6 +134,7 @@ export function createBoard(canvas, select, canSelect) {
     }
     game=nextGame;
     territory=nextTerritory;
+    extraHints=hints?.length?new Set(hints):null;
     draw();
   };
 }

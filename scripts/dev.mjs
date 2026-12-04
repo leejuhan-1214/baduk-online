@@ -8,7 +8,8 @@ const require = createRequire(import.meta.url);
 const { Miniflare } = require(process.env.BADUK_MINIFLARE || 'miniflare');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const worker = await readFile(path.join(root, 'dist/server/index.js'), 'utf8');
-const types = { html: 'text/html; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
+const types = { html: 'text/html; charset=utf-8', js:'text/javascript', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
+  webmanifest:'application/manifest+json', png:'image/png' };
 const dev = new Miniflare({
   host: '127.0.0.1', port: Number(process.env.BADUK_PORT || 4189),
   modulesRoot: root, compatibilityDate: '2026-04-01',
@@ -27,7 +28,7 @@ const dev = new Miniflare({
   serviceBindings: {
     UI: async req => {
       const filename = new URL(req.url).pathname.slice(1) || 'index.html';
-      if (!/^[a-z][\w-]*\.(?:html|mjs|css)$/.test(filename)) return new Response('Not found', { status: 404 });
+      if (!/^[a-z][\w-]*\.(?:html|js|mjs|css|webmanifest|png)$/.test(filename)) return new Response('Not found', { status: 404 });
       const body = await readFile(path.join(root, 'docs', filename)).catch(() => null);
       return body ? new Response(body, { headers: { 'Content-Type': types[filename.split('.').pop()] } }) : new Response('Not found', { status: 404 });
     },

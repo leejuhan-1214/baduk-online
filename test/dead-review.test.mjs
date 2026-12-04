@@ -69,6 +69,23 @@ test('in a small sealed chamber the attacker can kill even when the defender pla
   assert.deepEqual(review(trapped).suggestedDead, [0]);
 });
 
+test('separate invaders can be proved dead together without removing either during review', () => {
+  const wall = [[3,0],[3,1],[3,2],[0,2],[1,2],[2,2]];
+  for (const pair of [[[0,0],[2,0]],[[0,0],[1,1]]]) {
+    for (const defender of [1,2]) {
+      const initial = defender === 1 ? position(pair,wall) : position(wall,pair);
+      const g = review(initial);
+      assert.deepEqual(g.dead,pair.map(point));
+      assert.deepEqual(g.board,initial.board);
+      const edited=applyAction(g,1,mark(...pair[0]));
+      assert.deepEqual(edited.dead,[point(pair[1])]);
+      const gap=initial.board.slice();
+      gap[point([1,2])]=0;
+      assert.deepEqual(review({...initial,board:gap}).dead,[]);
+    }
+  }
+});
+
 test('playing outside the target can turn an apparent clean capture into a five-stone snapback', () => {
   const game = position([[0,0],[0,2],[1,2],[2,2],[3,1]], [[0,1],[1,1],[2,1],[2,0]]);
   const score = review(game);

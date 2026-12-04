@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { createDecipheriv, createECDH, createPublicKey, hkdfSync, verify } from 'node:crypto';
 import { handleRequest } from '../server/worker.mjs';
 
 async function database() {
@@ -49,7 +50,7 @@ async function httpSession(t) {
     return { status: response.status, data: await response.json() };
   }
   const command = (token, op, fields, id = crypto.randomUUID()) => invoke('/api/command', { type: 'command', id, op, ...fields }, token);
-  return { db, invoke, command };
+  return { db, invoke, command, flush: () => Promise.all([...tasks]) };
 }
 
 test('D1 transport preserves ordered state, private profiles, command replay and concurrent settlement', async t => {
@@ -120,6 +121,55 @@ test('D1 transport preserves ordered state, private profiles, command replay and
   assert.deepEqual([summary.room.game.result.black, summary.room.game.result.white], [0, 6.5]);
   assert.equal(summary.profile.history.filter(row => row.matchId === proposal.matchId).length, 1);
   assert.equal(summary.profile.coins, 175);
+});
+
+test('push encrypts and signs exactly one alert for the subscribed opponent of a committed play', async t => {
+  const {invoke,command,flush}=await httpSession(t);
+  const [a,b]=await Promise.all(['black','white'].map(async name=>(await invoke('/api/hello',{type:'hello',name})).data));
+  const key=(await invoke('/api/push/key')).data.publicKey;
+  assert.equal((await invoke('/api/push/key')).data.publicKey,key);
+  const privateKey=createECDH('prime256v1'), peer=privateKey.generateKeys(), auth=crypto.getRandomValues(new Uint8Array(16));
+  const sub={endpoint:'https://fcm.googleapis.com/fcm/send/test-account',keys:{p256dh:peer.toString('base64url'),auth:Buffer.from(auth).toString('base64url')}};
+  const change=(enabled,subscription=sub,token=b.token)=>invoke('/api/push/subscription',{enabled,subscription},token);
+  assert.equal((await change(true,sub,'wrong')).status,401);
+  assert.equal((await change(true,{...sub,endpoint:'https://example.org/test'})).status,400);
+  assert.equal((await change(true)).status,200);
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{calls.push({url,...opts});return new Response('',{status:201});});
+  const code=(await command(a.token,'create',{mode:'friend'})).data.events[0].room.code;
+  let room=(await command(b.token,'join',{code})).data.events[0].room;
+  const action=async(token,msg,id=crypto.randomUUID())=>{
+    const fields={code,matchId:room.matchId,revision:room.revision,action:msg};
+    const res=await command(token,'action',fields,id);
+    if(res.data.events?.length)room=res.data.events[0].room;
+    return res;
+  };
+  const move={type:'play',x:3,y:3}, id=crypto.randomUUID();
+  assert.equal((await action(b.token,move)).status,400);
+  await action(a.token,move,id);await action(a.token,move,id);await flush();
+  assert.equal(calls.length,1);
+  const call=calls[0], binary=Buffer.from(call.body);
+  assert.equal(call.url,sub.endpoint);
+  const vapid=/^vapid t=([^,]+), k=(.+)$/.exec(call.headers.Authorization);
+  assert.equal(vapid[2],key);
+  const [head,claims,sig]=vapid[1].split('.');
+  assert.equal(JSON.parse(Buffer.from(claims,'base64url')).aud,'https://fcm.googleapis.com');
+  const raw=Buffer.from(key,'base64url');
+  const publicKey=createPublicKey({format:'jwk',key:{kty:'EC',crv:'P-256',x:raw.subarray(1,33).toString('base64url'),y:raw.subarray(33).toString('base64url')}});
+  assert.ok(verify('sha256',Buffer.from(head+'.'+claims),{key:publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')));
+  const salt=binary.subarray(0,16), sender=binary.subarray(21,86);
+  assert.equal(binary.readUInt32BE(16),4096);
+  const ikm=hkdfSync('sha256',privateKey.computeSecret(sender),auth,Buffer.concat([Buffer.from('WebPush: info\0'),peer,sender]),32);
+  const derive=(name,n)=>Buffer.from(hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: '+name+'\0'),n));
+  const dec=createDecipheriv('aes-128-gcm',derive('aes128gcm',16),derive('nonce',12));
+  dec.setAuthTag(binary.subarray(-16));
+  const clear=Buffer.concat([dec.update(binary.subarray(86,-16)),dec.final()]);
+  assert.equal(clear.at(-1),2);
+  assert.deepEqual(JSON.parse(clear.subarray(0,-1)),{matchId:room.matchId,move:1});
+  await action(b.token,{type:'play',x:4,y:4});await action(a.token,{type:'pass'});await flush();
+  assert.equal(calls.length,1);
+  await change(false);await action(b.token,{type:'play',x:4,y:5});await action(a.token,{type:'play',x:5,y:5});await flush();
+  assert.equal(calls.length,1);
 });
 
 test('the D1 outbox and reconnect return the same initial dead proposal and its later manual correction', async t => {

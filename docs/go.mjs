@@ -1,4 +1,5 @@
 import { territoryScoring } from './goscorer.mjs';
+import { enclosedCaptures } from './enclosure.mjs';
 
 // Board coordinates start at the upper left. Colors are 1 for black and 2 for white.
 const neighborTables = new Map();
@@ -249,6 +250,17 @@ function hasTwoPrivateEyes(group, groups, adjacent) {
   return false;
 }
 
+// Public room frames omit superko history. Use only intersections whose past
+// colors are known, or colors that have never been captured in this game.
+export function additionalReviewStones(game, seenColors, knownColors) {
+  const adj = neighbors(game.size), groups = groupMap(game.board, adj);
+  const knownFresh = (p, attacker) => game.captures[3-attacker] === 0 ||
+    Boolean((knownColors & attacker) && !(seenColors[p] & attacker));
+  const already = new Set(game.suggestedDead || []);
+  return enclosedCaptures(game.board, adj, groups,
+    g => hasTwoPrivateEyes(g, groups, adj), knownFresh).filter(p => !already.has(p));
+}
+
 // A suggestion is a conservative local capture proof. Unknowns remain on the
 // board for the players to mark; the reader never changes the game or its prisoners.
 function detectDeadStones(game) {
@@ -394,6 +406,11 @@ function detectDeadStones(game) {
     } catch (error) {
       if (error !== unresolved) throw error;
     }
+  }
+  if (game.scoringRule === 'territory-v1') {
+    const enclosed = enclosedCaptures(game.board, adjacent, groups,
+      group => hasTwoPrivateEyes(group, groups, adjacent), neverHeldAttacker);
+    return [...new Set([...result, ...enclosed])].sort((a, b) => a - b);
   }
   return result.sort((a, b) => a - b);
 }

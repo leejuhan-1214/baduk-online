@@ -1,6 +1,7 @@
-import { createGame, applyAction, chooseBotAction, scoreGame } from './go.mjs?v=deadreview1';
-import { createBoard } from './board.mjs?v=deadreview1';
-import { createConnection } from './connection.mjs';
+import { createGame, applyAction, chooseBotAction, scoreGame, additionalReviewStones } from './go.mjs?v=turn2';
+import { createBoard } from './board.mjs?v=turn2';
+import { createConnection } from './connection.mjs?v=turn2';
+import { installTurnAlerts } from './turn-alerts.mjs';
 
 const $ = id => document.getElementById(id);
 const modeNames = {practice:'연습 대국',bot:'봇 대국',friend:'친구 대국'};
@@ -25,6 +26,7 @@ let localHistory=read('localHistory',[]), historyPage=0;
 let sounds=read('sounds',true), audio, toastTimer, setupBusy=false, confirming=null;
 let mode='practice',level=practice.difficulty;
 let controlBusy=false;
+let seenBoard=read('review-colors.v1'), hintKey='', hintPoints=[];
 let reviewFeedback='', calculatedGame=null, calculatedScore=null;
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const invitedCode=(new URL(location.href).searchParams.get('room')||'').trim().toUpperCase();
@@ -100,7 +102,20 @@ function receive(message,welcome) {
     render();return;
   }
   if(currentOnline?.code===next.code && currentOnline.revision===next.revision){render();return;}
+  const game=next.game;
+  if(game && !next.deadReviewVersion && game.scoringRule==='territory-v1'){
+    const same=seenBoard?.matchId===next.matchId && seenBoard.colors?.length===game.board.length;
+    if(!same)seenBoard={matchId:next.matchId,colors:game.board.map(()=>0),known:3,move:-1,captures:{1:0,2:0}};
+    if(game.moveNumber!==seenBoard.move){
+      if(game.moveNumber!==seenBoard.move+1){
+        for(const color of [1,2])if(game.captures[3-color]!==seenBoard.captures[3-color])seenBoard.known&=~color;
+      }
+      game.board.forEach((color,i)=>{seenBoard.colors[i]|=color;});
+      seenBoard.move=game.moveNumber;seenBoard.captures=game.captures;save('review-colors.v1',seenBoard);
+    }
+  }
   const changed=currentOnline?.code!==next.code;
+  onTurnAlert(currentOnline,next,welcome);
   currentOnline=next;clearTimeout(botTimer);
   if(changed){displayQueue=[];clearTimeout(displayTimer);displayTimer=null;show(next,false);}
   else{displayQueue.push(next);drainQueue();}
@@ -217,8 +232,18 @@ function render(){
   $('rematch').textContent=offline?'다시 두기':viewed.rematch.includes(mine)?'상대의 재대전 동의를 기다리는 중':'재대전 신청';
   let note='';
   const hasLegend=showDeadLegend(g);
+  let hints=[];
+  if(reviewing && !offline && !viewed.deadReviewVersion && g.scoringRule==='territory-v1'){
+    const key=viewed.matchId+'/'+g.moveNumber;
+    if(hintKey!==key){
+      const seen=seenBoard?.matchId===viewed.matchId?seenBoard:null;
+      hintPoints=additionalReviewStones(g,seen?.colors,seen?.known??0);hintKey=key;
+    }
+    hints=hintPoints.filter(i=>!g.dead.includes(i));
+  }
   if(reviewing){
-    if(reviewFeedback)note=reviewFeedback;
+    if(hints.length)note='파란 원 '+hints.length+'점 · 눌러 사석에 반영';
+    else if(reviewFeedback)note=reviewFeedback;
     else if(hasLegend)note='무리를 눌러 후보를 바꿀 수 있습니다.';
     else if(Array.isArray(g.suggestedDead) && tally.rule==='territory-v1')note='자동 후보 없음 · 사석은 눌러 표시하세요.';
     else note=tally.needsReview?'열린 경계를 확인하고 사석을 표시하세요.':'돌을 눌러 사석 표시를 바꾸세요.';
@@ -232,7 +257,7 @@ function render(){
   $('phaseMessage').textContent=note;$('phaseNote').hidden=!note&&!hasLegend;
   $('roomStrip').hidden=viewed.mode!=='friend';$('roomCode').textContent=viewed.mode==='friend'?viewed.code:'';
   $('copyRoom').disabled=onlineDown;
-  board(g||waitingBoard,tally?.territory);
+  board(g||waitingBoard,tally?.territory,hints);
   const title=sounds?'착수 소리 끄기':'착수 소리 켜기';
   $('soundButton').setAttribute('aria-label',title);$('soundButton').title=title;$('soundButton').setAttribute('aria-pressed',String(sounds));
   $('soundText').textContent=title;
@@ -368,5 +393,7 @@ fullscreenButton.onclick=async()=>{
 document.addEventListener('fullscreenchange',syncFullscreen);
 syncFullscreen();
 show(practice,false);scheduleBot();
+const onTurnAlert=installTurnAlerts($('pushButton'),$('pushText'),net,notify);
+$('pushButton').addEventListener('click',()=>closeMoreTools(true));
 if(invitedCode){$('joinCode').value=invitedCode;openSettings('friend');}
 if(net.hasAccount)net.connect().catch(e=>{if(viewed.mode!=='practice')notify(e.message);});
