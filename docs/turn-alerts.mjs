@@ -1,4 +1,7 @@
+import {createTurnRouting,getNotificationKey} from './notification-service.mjs';
+
 export function installTurnAlerts(button,label,net,notify) {
+  const routing=createTurnRouting(()=>net.gameSessionForDevice());
   const preference='sudam-go.push.v1';
   const mode=()=>{try{return localStorage.getItem(preference);}catch{return null;}};
   function save(value){if(value)localStorage.setItem(preference,value);else localStorage.removeItem(preference);}
@@ -17,10 +20,8 @@ export function installTurnAlerts(button,label,net,notify) {
     return registration;
   }
   async function ensureDevice(reg) {
-    let publicKey;
-    try { publicKey=(await net.pushKey()).publicKey; }
-    catch(e){if(e.httpStatus===404)return 'tab';throw e;}
     if(!reg.pushManager)return 'tab';
+    const {publicKey}=await getNotificationKey();
     const bytes=Uint8Array.from(atob(publicKey.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
     let sub=await reg.pushManager.getSubscription();
     if(sub?.options.applicationServerKey){
@@ -28,8 +29,8 @@ export function installTurnAlerts(button,label,net,notify) {
       if(old.length!==bytes.length||!old.every((v,i)=>v===bytes[i])){await sub.unsubscribe();sub=null;}
     }
     sub ||= await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
-    await net.setPush(true,sub.toJSON());
-    return 'push';
+    await routing.enable(sub);
+    return 'relay';
   }
   button.addEventListener('click',async()=>{
     if(busy)return;
@@ -39,7 +40,8 @@ export function installTurnAlerts(button,label,net,notify) {
     try{
       if(mode()&&Notification.permission==='granted'){
         const reg=await worker(),sub=await reg.pushManager?.getSubscription();
-        if(sub){await net.connect();await net.setPush(false,sub.toJSON());await sub.unsubscribe();}
+        if(mode()==='relay')await routing.disable();
+        if(sub)await sub.unsubscribe();
         reg.active?.postMessage({type:'preference',enabled:false});
         save(false);notify('이 기기의 착수 알림을 껐습니다.');
       }else{
@@ -48,7 +50,7 @@ export function installTurnAlerts(button,label,net,notify) {
         await net.connect();
         const reg=await worker(),option=await ensureDevice(reg);
         reg.active?.postMessage({type:'preference',enabled:true});
-        save(option);notify(option==='push'?'이 기기에서 친구의 착수 알림을 받습니다.':'대국 탭이 서버에 연결된 동안 착수 알림을 받습니다.');
+        save(option);notify(option==='relay'?'대국을 닫아도 이 기기에서 친구의 착수 알림을 받습니다.':'대국 탭이 서버에 연결된 동안 착수 알림을 받습니다.');
       }
     }catch(e){notify(e?.message||'알림 설정을 저장하지 못했습니다. 다시 시도해 주세요.');}
     finally{busy=false;render();}
@@ -58,7 +60,8 @@ export function installTurnAlerts(button,label,net,notify) {
     net.connect().then(worker).then(ensureDevice).then(option=>{if(mode()){save(option);render();}}).catch(()=>{});
   }
   return function onRoom(previous,next,welcome){
-    if(welcome || mode()!=='tab' || !supported || Notification.permission!=='granted' ||
+    routing.observe(next);
+    if(welcome || !mode() || !supported || Notification.permission!=='granted' ||
       !next?.game || next.mode!=='friend' || previous?.matchId!==next.matchId ||
       previous.game?.moveNumber>=next.game.moveNumber || next.game.lastMove?.type!=='play' ||
       next.game.lastMove.color===next.you)return;

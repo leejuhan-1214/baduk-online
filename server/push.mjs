@@ -46,6 +46,14 @@ async function identity(db) {
 }
 export async function publicPushKey(db) { return (await identity(db)).publicKey; }
 
+export async function checkedSubscription(sub) {
+  const url = endpoint(sub?.endpoint);
+  if (!/^[A-Za-z0-9_-]{87}$/.test(sub.keys?.p256dh ?? '') ||
+      !/^[A-Za-z0-9_-]{22}$/.test(sub.keys?.auth ?? '')) invalid();
+  try { await crypto.subtle.importKey('raw',decode(sub.keys.p256dh),curve,false,[]); } catch { invalid(); }
+  return {endpoint:url,keys:{p256dh:sub.keys.p256dh,auth:sub.keys.auth}};
+}
+
 export async function changeSubscription(db, id, message) {
   const sub = message?.subscription;
   const url = endpoint(sub?.endpoint);
@@ -55,10 +63,8 @@ export async function changeSubscription(db, id, message) {
     await db.batch([db.prepare('DELETE FROM baduk_entities WHERE kind=? AND entity_id=?').bind(kind,digest)]);
     return;
   }
-  if (message.enabled !== true || !/^[A-Za-z0-9_-]{87}$/.test(sub.keys?.p256dh ?? '') ||
-      !/^[A-Za-z0-9_-]{22}$/.test(sub.keys?.auth ?? '')) invalid();
-  try { await crypto.subtle.importKey('raw',decode(sub.keys.p256dh),curve,false,[]); } catch { invalid(); }
-  const body = JSON.stringify({endpoint:url,keys:{p256dh:sub.keys.p256dh,auth:sub.keys.auth}});
+  if (message.enabled !== true) invalid();
+  const body = JSON.stringify(await checkedSubscription(sub));
   const [written] = await db.batch([db.prepare(`INSERT INTO baduk_entities(kind,entity_id,part,body)
     SELECT ?,?,0,? WHERE EXISTS(SELECT 1 FROM baduk_entities WHERE kind=? AND entity_id=?)
       OR (SELECT count(*) FROM baduk_entities WHERE kind=?)<8
@@ -91,6 +97,19 @@ async function authorization(keys, url) {
   return 'vapid t='+header+'.'+claims+'.'+encode(signature)+', k='+keys.publicKey;
 }
 
+export async function sendDevicePush(db, sub, payload, topic) {
+  const keys = await identity(db);
+  const headers = {Authorization:await authorization(keys,sub.endpoint), TTL:'1800', Urgency:'high',
+    'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',Topic:topic};
+  const body = await encrypt(sub,payload);
+  for(let attempt=0;;attempt++){
+    try {
+      const res=await fetch(sub.endpoint,{method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(5000)});
+      if(res.status<500 || attempt)return res.status;
+    } catch(e) { if(attempt)throw e; }
+  }
+}
+
 export async function notifyMove(db, command, result, actor) {
   if (command.op !== 'action' || command.action?.type !== 'play') return;
   const peer = result.updates.find(update => update.accountId !== actor);
@@ -99,20 +118,13 @@ export async function notifyMove(db, command, result, actor) {
   const kind = 'push-device:'+peer.accountId;
   const devices = await db.prepare('SELECT entity_id,body FROM baduk_entities WHERE kind=?').bind(kind).all();
   if (!devices.results.length) return;
-  const keys = await identity(db);
   const payload = {matchId:room.matchId,move:room.game.moveNumber};
   await Promise.all(devices.results.map(async device => {
     const sub = JSON.parse(device.body);
     try {
-      const headers = {Authorization:await authorization(keys,sub.endpoint), TTL:'1800', Urgency:'high',
-        'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',Topic:room.matchId.replaceAll('-','').slice(0,32)};
-      const body = await encrypt(sub,payload);
-      for(let attempt=0;attempt<2;attempt++){
-        const res=await fetch(sub.endpoint,{method:'POST',headers,body,redirect:'error',signal:AbortSignal.timeout(5000)});
-        if(res.status===404||res.status===410){
-          await db.batch([db.prepare('DELETE FROM baduk_entities WHERE kind=? AND entity_id=? AND body=?').bind(kind,device.entity_id,device.body)]);
-        }
-        if(res.status<500 || attempt) break;
+      const status=await sendDevicePush(db,sub,payload,room.matchId.replaceAll('-','').slice(0,32));
+      if(status===404||status===410){
+        await db.batch([db.prepare('DELETE FROM baduk_entities WHERE kind=? AND entity_id=? AND body=?').bind(kind,device.entity_id,device.body)]);
       }
     } catch { /* A delivery failure cannot interrupt the move. */ }
   }));

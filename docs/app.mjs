@@ -1,7 +1,7 @@
 import { createGame, applyAction, chooseBotAction, scoreGame, additionalReviewStones } from './go.mjs?v=turn2';
 import { createBoard } from './board.mjs?v=turn2';
-import { createConnection } from './connection.mjs?v=turn2';
-import { installTurnAlerts } from './turn-alerts.mjs';
+import { createConnection } from './connection.mjs?v=notify3';
+import { installTurnAlerts } from './turn-alerts.mjs?v=notify3';
 
 const $ = id => document.getElementById(id);
 const modeNames = {practice:'연습 대국',bot:'봇 대국',friend:'친구 대국'};
@@ -96,6 +96,7 @@ function receive(message,welcome) {
   if(next && currentOnline?.code===next.code && next.revision<currentOnline.revision)return;
   profile=message.profile;save('profile',profile);
   if(!next){
+    onTurnAlert(currentOnline,null,welcome);
     if(currentOnline||viewed.mode!=='practice'){
       displayQueue=[];clearTimeout(displayTimer);displayTimer=null;currentOnline=null;show(practice,false);scheduleBot();
     }

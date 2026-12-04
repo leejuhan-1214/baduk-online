@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, verify } from 'node:crypto';
 import { handleRequest } from '../server/worker.mjs';
+import notificationRelay from '../server/notification-relay.mjs';
 
 async function database() {
   const sqlite = new DatabaseSync(':memory:');
@@ -52,6 +53,41 @@ async function httpSession(t) {
   const command = (token, op, fields, id = crypto.randomUUID()) => invoke('/api/command', { type: 'command', id, op, ...fields }, token);
   return { db, invoke, command, flush: () => Promise.all([...tasks]) };
 }
+
+test('standalone push relay isolates seats, deduplicates moves and removes stale subscriptions', async t => {
+  const db=await database(); t.after(()=>db.sqlite.close());
+  db.sqlite.exec(await readFile(new URL('../notification-service/drizzle/0000_notifications.sql',import.meta.url),'utf8'));
+  const channel='a'.repeat(43),other='b'.repeat(43),device='c'.repeat(43);
+  async function call(path,data,token,origin='https://leejuhan-1214.github.io'){
+    const req=new Request('https://notify.example'+path,{method:data?'POST':'GET',
+      headers:{Origin:origin,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:data?JSON.stringify(data):undefined});
+    return notificationRelay.fetch(req,{DB:db});
+  }
+  const getKey=async()=>(await (await call('/api/key')).json()).publicKey;
+  assert.equal(await getKey(),await getKey());
+  const ua=createECDH('prime256v1');
+  const subscription={endpoint:'https://web.push.apple.com/qa',keys:{
+    p256dh:ua.generateKeys().toString('base64url'),auth:Buffer.alloc(16,123).toString('base64url')}};
+  assert.equal((await call('/api/device',{channel,subscription})).status,401);
+  assert.equal((await call('/api/device',{channel,subscription},device,'https://other.example')).status,403);
+  assert.equal((await call('/api/device',{channel,subscription},device)).status,200);
+  const calls=[];let status=201;
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{calls.push([url,opts]);return new Response(null,{status});});
+  await call('/api/turn',{channel:other,move:1});assert.equal(calls.length,0);
+  await Promise.all([call('/api/turn',{channel,move:1}),call('/api/turn',{channel,move:1})]);
+  assert.equal(calls.length,1);assert.equal(calls[0][0],subscription.endpoint);
+  assert.equal(calls[0][1].redirect,'manual');
+  assert.equal(calls[0][1].headers['Content-Encoding'],'aes128gcm');
+  await call('/api/device',{channel:other,subscription},device);
+  await call('/api/turn',{channel,move:3});assert.equal(calls.length,1);
+  await call('/api/turn',{channel:other,move:1});assert.equal(calls.length,2);
+  await call('/api/turn',{channel:other,move:5});assert.equal(calls.length,3);
+  await call('/api/turn',{channel:other,move:3});assert.equal(calls.length,3);
+  status=410;await call('/api/turn',{channel:other,move:7});assert.equal(calls.length,4);
+  await call('/api/turn',{channel:other,move:9});assert.equal(calls.length,4);
+  await call('/api/device',{channel,subscription},device);
+  await call('/api/device',{channel:null},device);await call('/api/turn',{channel,move:7});assert.equal(calls.length,4);
+});
 
 test('D1 transport preserves ordered state, private profiles, command replay and concurrent settlement', async t => {
   const { db, invoke, command } = await httpSession(t);
